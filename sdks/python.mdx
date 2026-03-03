@@ -1,26 +1,381 @@
 ---
 title: "Python"
-description: "Turnkey offers support for interacting with the API using Python. See [https://github.com/tkhq/python-sdk](https://github.com/tkhq/python-sdk) for more details."
+description: "The Turnkey Python SDK provides a type-safe HTTP client with Pydantic v2 models, request stamping for authentication, and automatic activity polling."
+sidebarTitle: "Python"
 mode: wide
 ---
 
-# Turnkey Python SDK
+## Overview
 
-This repository contains support for interacting with the Turnkey API using Python.
+The [Turnkey Python SDK](https://github.com/tkhq/python-sdk) is a full-featured SDK for interacting with the Turnkey API from Python applications. It consists of three pip-installable packages:
 
-Unlike other languages ([Typescript](https://github.com/tkhq/sdk), [Ruby](https://github.com/tkhq/ruby-sdk)), we do not yet offer a full SDK for Rust.
+| Package | PyPI | Description |
+|---------|------|-------------|
+| `turnkey-http` | [turnkey-http](https://pypi.org/project/turnkey-http/) | HTTP client with all API endpoints |
+| `turnkey-api-key-stamper` | [turnkey-api-key-stamper](https://pypi.org/project/turnkey-api-key-stamper/) | P-256 ECDSA request signing |
+| `turnkey-sdk-types` | [turnkey-sdk-types](https://pypi.org/project/turnkey-sdk-types/) | Pydantic v2 type definitions |
 
-If you are working on a project in Python and would benefit from a Python SDK please open an issue or get in touch with us at [hello@turnkey.com](mailto:hello@turnkey.com) to discuss prioritizing this.
+### Key Features
 
-## Stamper
+- **100+ typed API methods** with full Pydantic v2 model definitions
+- **Automatic activity polling** with configurable retries
+- **Code generation** from OpenAPI specification
+- **Stamp-then-send** pattern for flexible request handling
 
-The Stamper utility stamps requests to the Turnkey API and authenticates your calls. To use it, fill out the fields at the top of the stamper script:
+## Installation
 
-```python
-ENDPOINT = "https://api.turnkey.com/public/v1/whoami"
-API_PUBLIC_KEY = "<Your Turnkey API Public Key (02xx)>"
-API_PRIVATE_KEY = "<Your Turnkey API Private Key>"
-ORG_ID = "<Your Organization ID>"
+```bash
+pip install turnkey-http turnkey-api-key-stamper
 ```
 
-You can find the script and examples in the [python-sdk repo](https://github.com/tkhq/python-sdk).
+Or with Poetry:
+
+```bash
+poetry add turnkey-http turnkey-api-key-stamper
+```
+
+<Note>
+**Python 3.8+** is required. The SDK uses Pydantic v2 for type definitions.
+</Note>
+
+## Authentication
+
+The SDK uses the `ApiKeyStamper` class to sign requests with your API credentials:
+
+```python
+from turnkey_api_key_stamper import ApiKeyStamper, ApiKeyStamperConfig
+
+config = ApiKeyStamperConfig(
+    api_public_key="your-api-public-key",  # 02... compressed public key
+    api_private_key="your-api-private-key"  # hex-encoded private key
+)
+
+stamper = ApiKeyStamper(config)
+```
+
+<Warning>
+The Python SDK only supports **P-256 (secp256r1)** API key signing. secp256k1 and ED25519 are not supported.
+</Warning>
+
+### Key Validation
+
+The stamper validates that your public key matches the private key at initialization time, preventing configuration errors.
+
+## Client Setup
+
+```python
+from turnkey_http import TurnkeyClient
+from turnkey_api_key_stamper import ApiKeyStamper, ApiKeyStamperConfig
+
+# Configure the stamper
+config = ApiKeyStamperConfig(
+    api_public_key="your-api-public-key",
+    api_private_key="your-api-private-key"
+)
+stamper = ApiKeyStamper(config)
+
+# Create the client
+client = TurnkeyClient(
+    base_url="https://api.turnkey.com",
+    stamper=stamper,
+    organization_id="your-organization-id",
+    default_timeout=30,              # seconds
+    polling_interval_ms=1000,        # milliseconds between polls
+    max_polling_retries=10           # increase from default 3 for production
+)
+```
+
+### Configuration Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `base_url` | Required | API base URL (`https://api.turnkey.com`) |
+| `stamper` | Required | `ApiKeyStamper` instance for request signing |
+| `organization_id` | Required | Your organization ID |
+| `default_timeout` | `30` | HTTP request timeout in seconds |
+| `polling_interval_ms` | `1000` | Delay between activity polls |
+| `max_polling_retries` | `3` | Max poll attempts before timeout |
+
+<Tip>
+**Increase `max_polling_retries` for production.** The default of 3 retries is often too low for activities that require consensus or have network delays. We recommend at least 10 retries.
+</Tip>
+
+## Usage Examples
+
+### Get Whoami
+
+```python
+from turnkey_http import TurnkeyClient
+
+response = client.get_whoami()
+
+print(f"User ID: {response.user_id}")
+print(f"Organization ID: {response.organization_id}")
+print(f"Username: {response.username}")
+```
+
+### Create Wallet
+
+```python
+from turnkey_sdk_types import (
+    CreateWalletBody,
+    v1WalletAccountParams,
+    v1Curve,
+    v1PathFormat,
+    v1AddressFormat,
+)
+
+response = client.create_wallet(CreateWalletBody(
+    wallet_name="My Wallet",
+    accounts=[v1WalletAccountParams(
+        curve=v1Curve.CURVE_SECP256K1,
+        path_format=v1PathFormat.PATH_FORMAT_BIP32,
+        path="m/44'/60'/0'/0/0",
+        address_format=v1AddressFormat.ADDRESS_FORMAT_ETHEREUM,
+    )]
+))
+
+print(f"Wallet ID: {response.wallet_id}")
+print(f"Address: {response.addresses[0]}")
+```
+
+### Sign a Message
+
+```python
+from turnkey_sdk_types import (
+    SignRawPayloadBody,
+    v1PayloadEncoding,
+    v1HashFunction,
+)
+
+response = client.sign_raw_payload(SignRawPayloadBody(
+    sign_with=address,
+    payload="hello world",
+    encoding=v1PayloadEncoding.PAYLOAD_ENCODING_TEXT_UTF8,
+    hash_function=v1HashFunction.HASH_FUNCTION_KECCAK256,
+))
+
+print(f"R: {response.r}")
+print(f"S: {response.s}")
+print(f"V: {response.v}")
+```
+
+### Email OTP Authentication
+
+```python
+from turnkey_sdk_types import (
+    InitOtpBody,
+    OtpBody,
+    OtpAuthBody,
+    v1OtpType,
+)
+
+# Step 1: Initialize OTP
+init_response = client.init_otp(InitOtpBody(
+    otp_type=v1OtpType.OTP_TYPE_EMAIL,
+    contact=email,
+    otp_length=6,
+    alphanumeric=True,
+))
+
+otp_id = init_response.otp_id
+print(f"OTP sent, ID: {otp_id}")
+
+# Step 2: User receives code, then verify
+verify_response = client.otp(OtpBody(
+    otp_id=otp_id,
+    otp_code=user_provided_code,
+))
+
+# Step 3: Create authenticated session
+auth_response = client.otp_auth(OtpAuthBody(
+    otp_id=otp_id,
+    target_public_key=target_public_key,
+    session_length_seconds=3600,
+))
+
+print(f"Session created: {auth_response.credential_bundle}")
+```
+
+### Stamp-Then-Send Pattern
+
+For more control, you can stamp a request without sending it:
+
+```python
+from turnkey_sdk_types import CreateWalletBody
+
+# Create a signed request without sending
+signed_request = client.stamp_create_wallet(CreateWalletBody(
+    wallet_name="My Wallet",
+    accounts=[...]
+))
+
+print(f"URL: {signed_request.url}")
+print(f"Body: {signed_request.body}")
+print(f"Stamp Header: {signed_request.stamp.stamp_header_name}")
+print(f"Stamp Value: {signed_request.stamp.stamp_header_value}")
+
+# Later: send the signed request
+response = client.send_signed_request(signed_request, CreateWalletResponse)
+```
+
+This is useful for:
+- Signing on one machine and sending from another
+- Queuing requests for batch processing
+- Debugging request construction
+
+## Activity Polling
+
+The Python SDK automatically polls for activity completion. Activities return when they reach a terminal status:
+
+- `ACTIVITY_STATUS_COMPLETED` — Success
+- `ACTIVITY_STATUS_FAILED` — Failure
+- `ACTIVITY_STATUS_CONSENSUS_NEEDED` — Requires approval
+- `ACTIVITY_STATUS_REJECTED` — Rejected by policy
+
+<Warning>
+**Blocking Behavior**: The Python SDK uses synchronous `time.sleep()` for polling. This **blocks the thread** until the activity completes or times out.
+
+This is a problem for async Python frameworks like **FastAPI**, **Starlette**, or **Django async views**. Consider running Turnkey calls in a thread pool or using `asyncio.to_thread()`:
+
+```python
+import asyncio
+from turnkey_http import TurnkeyClient
+
+async def create_wallet_async(client: TurnkeyClient, body):
+    return await asyncio.to_thread(client.create_wallet, body)
+```
+</Warning>
+
+### Result Flattening
+
+When an activity completes, result fields are flattened into the response for convenience:
+
+```python
+response = client.create_wallet(CreateWalletBody(...))
+
+# These are flattened from activity.result.create_wallet_result
+print(response.wallet_id)  # Direct access
+print(response.addresses)  # Direct access
+
+# You can also access the full activity
+print(response.activity.status)
+print(response.activity.id)
+```
+
+## Limitations
+
+### No Async Support
+
+The SDK uses the synchronous `requests` library. There is no `asyncio` support. For async applications, wrap calls in `asyncio.to_thread()`.
+
+### No HPKE (Wallet Export Decryption)
+
+The Python SDK can call the wallet export API, but **cannot decrypt the result locally**. The export bundle is encrypted with HPKE, and Python lacks the decryption implementation.
+
+For wallet export workflows, use the TypeScript, Go, or Rust SDKs which have full HPKE support.
+
+### P-256 Only
+
+Only P-256 API key signing is supported. secp256k1 and ED25519 API keys cannot be used with the Python SDK.
+
+### Polling Defaults
+
+The default `max_polling_retries=3` is low for production. Activities requiring consensus or experiencing network delays may timeout. Increase to at least 10.
+
+## Error Handling
+
+```python
+from turnkey_sdk_types import TurnkeyNetworkError, TurnkeyError
+
+try:
+    response = client.create_wallet(CreateWalletBody(...))
+except TurnkeyNetworkError as e:
+    print(f"Network error: {e}")
+    print(f"Status code: {e.status_code}")
+    print(f"Error code: {e.code}")
+except TurnkeyError as e:
+    print(f"Turnkey error: {e}")
+    print(f"Cause: {e.cause}")
+```
+
+### Error Types
+
+| Exception | Description |
+|-----------|-------------|
+| `TurnkeyError` | Base exception for all Turnkey errors |
+| `TurnkeyNetworkError` | HTTP errors with status code |
+
+## Integration with Web Frameworks
+
+### Flask
+
+```python
+from flask import Flask, jsonify
+from turnkey_http import TurnkeyClient
+
+app = Flask(__name__)
+client = TurnkeyClient(...)
+
+@app.route("/whoami")
+def whoami():
+    response = client.get_whoami()
+    return jsonify({
+        "user_id": response.user_id,
+        "organization_id": response.organization_id,
+    })
+```
+
+### FastAPI (with thread pool)
+
+```python
+from fastapi import FastAPI
+import asyncio
+from turnkey_http import TurnkeyClient
+
+app = FastAPI()
+client = TurnkeyClient(...)
+
+@app.get("/whoami")
+async def whoami():
+    response = await asyncio.to_thread(client.get_whoami)
+    return {
+        "user_id": response.user_id,
+        "organization_id": response.organization_id,
+    }
+```
+
+### Django
+
+```python
+# settings.py or utils.py
+from turnkey_http import TurnkeyClient
+from turnkey_api_key_stamper import ApiKeyStamper, ApiKeyStamperConfig
+
+TURNKEY_CLIENT = TurnkeyClient(
+    base_url="https://api.turnkey.com",
+    stamper=ApiKeyStamper(ApiKeyStamperConfig(
+        api_public_key=os.environ["TURNKEY_API_PUBLIC_KEY"],
+        api_private_key=os.environ["TURNKEY_API_PRIVATE_KEY"],
+    )),
+    organization_id=os.environ["TURNKEY_ORGANIZATION_ID"],
+)
+
+# views.py
+from django.http import JsonResponse
+from .settings import TURNKEY_CLIENT
+
+def whoami(request):
+    response = TURNKEY_CLIENT.get_whoami()
+    return JsonResponse({
+        "user_id": response.user_id,
+        "organization_id": response.organization_id,
+    })
+```
+
+## Resources
+
+- [GitHub Repository](https://github.com/tkhq/python-sdk)
+- [PyPI - turnkey-http](https://pypi.org/project/turnkey-http/)
+- [PyPI - turnkey-api-key-stamper](https://pypi.org/project/turnkey-api-key-stamper/)
+- [API Reference](/api-reference/overview)

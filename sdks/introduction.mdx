@@ -34,9 +34,16 @@ Turnkey also has several [wrappers for popular web3 libraries](/category/web3-li
 
 ## Server Side SDKs
 
-|                     | TypeScript | Go  | Ruby | Rust | Python |
-|---------------------|------------|-----|------|------|--------|
-| **Authentication**  | <Icon icon="square-check" iconType="solid" />          | <Icon icon="square-check" iconType="solid" />    | <Icon icon="square-check" iconType="solid" />     | <Icon icon="square-check" iconType="solid" />    | <Icon icon="square-check" iconType="solid" />      |
-| **Wallet Management** | <Icon icon="square-check" iconType="solid" />          | <Icon icon="square-check" iconType="solid" />   | <Icon icon="square-check" iconType="solid" />    |      |        |
-| **Policy Management** | <Icon icon="square-check" iconType="solid" />          | <Icon icon="square-check" iconType="solid" />   | <Icon icon="square-check" iconType="solid" />    |      |        |
+|                              | TypeScript | Go  | Ruby | Rust | Python |
+|------------------------------|------------|-----|------|------|--------|
+| **Authentication**           | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> |
+| **Wallet Management**        | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> |
+| **Policy Management**        | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> |
+| **Activity Auto-Polling**    | <Icon icon="square-check" iconType="solid" /> |     |      | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> * |
+| **HPKE (Export Decrypt)**    | <Icon icon="square-check" iconType="solid" /> | <Icon icon="square-check" iconType="solid" /> |      | <Icon icon="square-check" iconType="solid" /> |        |
+| **Nitro Attestation**        |            | <Icon icon="square-check" iconType="solid" /> |      | <Icon icon="square-check" iconType="solid" /> |        |
+| **Gas Station**              | <Icon icon="square-check" iconType="solid" /> |     |      | <Icon icon="square-check" iconType="solid" /> |        |
+| **ED25519 API Key Signing**  |            | <Icon icon="square-check" iconType="solid" /> |      |      |        |
+
+\* Python's activity polling uses synchronous `time.sleep()` which blocks the thread. See the [Python SDK docs](/sdks/python#activity-polling) for async workarounds.
 
