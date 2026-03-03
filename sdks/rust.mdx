@@ -1,7 +1,427 @@
 ---
 title: "Rust"
-description: "Turnkey offers native tooling for interacting with the API using Rust. See [https://github.com/tkhq/rust-sdk](https://github.com/tkhq/rust-sdk) for more details."
+description: "The Turnkey Rust SDK provides an async HTTP client with automatic activity polling, HPKE encryption for secure enclave communication, and AWS Nitro attestation verification."
+sidebarTitle: "Rust"
 mode: wide
 ---
 
+## Overview
 
+The [Turnkey Rust SDK](https://github.com/tkhq/rust-sdk) provides a complete, production-ready implementation for interacting with the Turnkey API. The SDK is organized as a Cargo workspace with four crates:
+
+| Crate | crates.io | Description |
+|-------|-----------|-------------|
+| `turnkey_client` | [turnkey_client](https://crates.io/crates/turnkey_client) | Async HTTP client with all API endpoints |
+| `turnkey_api_key_stamper` | [turnkey_api_key_stamper](https://crates.io/crates/turnkey_api_key_stamper) | P-256 and secp256k1 API key signing |
+| `turnkey_enclave_encrypt` | [turnkey_enclave_encrypt](https://crates.io/crates/turnkey_enclave_encrypt) | HPKE encryption for wallet import/export |
+| `turnkey_proofs` | [turnkey_proofs](https://crates.io/crates/turnkey_proofs) | AWS Nitro attestation verification |
+
+### Key Features
+
+- **Full API coverage** for wallets, policies, signing, OTP, OAuth, and gas station
+- **Automatic activity polling** with configurable exponential backoff
+- **Strongly typed** with code generation from protobuf definitions
+- **`#![forbid(unsafe_code)]`** for memory safety guarantees
+
+## Installation
+
+Add the crates to your `Cargo.toml`:
+
+```toml
+[dependencies]
+turnkey_client = "0.6"
+turnkey_api_key_stamper = "0.6"
+
+# Optional: for wallet export/import
+turnkey_enclave_encrypt = "0.6"
+
+# Optional: for attestation verification
+turnkey_proofs = "0.6"
+```
+
+Or install via Cargo:
+
+```bash
+cargo add turnkey_client turnkey_api_key_stamper
+```
+
+## Authentication
+
+The Rust SDK uses the `Stamp` trait for request signing. Two implementations are provided:
+
+### P-256 (Default)
+
+```rust
+use turnkey_api_key_stamper::TurnkeyP256ApiKey;
+
+// Generate a new key
+let api_key = TurnkeyP256ApiKey::generate();
+
+// Load from hex strings
+let api_key = TurnkeyP256ApiKey::from_strings(
+    "your-private-key-hex",
+    Some("your-public-key-hex".to_string()),
+)?;
+
+// Load from PEM files (tkcli format)
+let api_key = TurnkeyP256ApiKey::from_files(
+    "path/to/private.pem",
+    "path/to/public.pem",
+)?;
+```
+
+### secp256k1 (Alternative)
+
+```rust
+use turnkey_api_key_stamper::TurnkeySecp256k1ApiKey;
+
+let api_key = TurnkeySecp256k1ApiKey::generate();
+```
+
+## Client Setup
+
+The SDK uses a builder pattern for client configuration:
+
+```rust
+use turnkey_client::TurnkeyClient;
+use turnkey_api_key_stamper::TurnkeyP256ApiKey;
+use std::time::Duration;
+
+let api_key = TurnkeyP256ApiKey::from_strings(
+    std::env::var("TURNKEY_API_PRIVATE_KEY")?,
+    Some(std::env::var("TURNKEY_API_PUBLIC_KEY")?),
+)?;
+
+let client = TurnkeyClient::builder()
+    .api_key(api_key)
+    .base_url("https://api.turnkey.com")
+    .organization_id("your-organization-id")
+    .timeout(Duration::from_secs(30))
+    .retry_config(RetryConfig::default())
+    .build()?;
+```
+
+### Retry Configuration
+
+The SDK includes built-in exponential backoff for activity polling:
+
+```rust
+use turnkey_client::RetryConfig;
+
+let config = RetryConfig {
+    initial_delay: Duration::from_millis(500),
+    multiplier: 2.0,
+    max_delay: Duration::from_secs(5),
+    max_retries: 5,
+};
+
+let client = TurnkeyClient::builder()
+    .api_key(api_key)
+    .retry_config(config)
+    .build()?;
+```
+
+## Usage Examples
+
+### Get Whoami
+
+```rust
+use turnkey_client::TurnkeyClient;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = TurnkeyClient::builder()
+        .api_key(api_key)
+        .organization_id(&org_id)
+        .build()?;
+
+    let response = client.get_whoami(org_id.clone()).await?;
+    
+    println!("User ID: {:?}", response.user_id);
+    println!("Organization ID: {:?}", response.organization_id);
+    
+    Ok(())
+}
+```
+
+### Create Wallet
+
+```rust
+use turnkey_client::generated::*;
+
+let result = client.create_wallet(
+    org_id.clone(),
+    client.current_timestamp(),
+    CreateWalletIntent {
+        wallet_name: "My Wallet".to_string(),
+        accounts: vec![WalletAccountParams {
+            curve: Curve::Secp256k1,
+            path_format: PathFormat::Bip32,
+            path: "m/44'/60'/0'/0/0".to_string(),
+            address_format: AddressFormat::Ethereum,
+        }],
+        mnemonic_length: None,
+    },
+).await?;
+
+println!("Wallet ID: {:?}", result.result.wallet_id);
+println!("Address: {:?}", result.result.addresses.first());
+```
+
+### Sign a Message
+
+```rust
+use turnkey_client::generated::*;
+
+let signature = client.sign_raw_payload(
+    org_id.clone(),
+    client.current_timestamp(),
+    SignRawPayloadIntentV2 {
+        sign_with: address.clone(),
+        payload: "hello world".to_string(),
+        encoding: PayloadEncoding::TextUtf8,
+        hash_function: HashFunction::Keccak256,
+    },
+).await?;
+
+println!("R: {:?}", signature.result.r);
+println!("S: {:?}", signature.result.s);
+println!("V: {:?}", signature.result.v);
+```
+
+### Email OTP Authentication
+
+```rust
+use turnkey_client::generated::*;
+
+// Step 1: Initialize OTP
+let init_result = client.init_otp(
+    org_id.clone(),
+    client.current_timestamp(),
+    InitOtpIntent {
+        otp_type: OtpType::OtpTypeEmail,
+        contact: email.clone(),
+        email_customization: None,
+        sms_customization: None,
+        user_identifier: None,
+        send_from_email_address: None,
+        redirect_url: None,
+        alphanumeric: Some(true),
+        otp_length: Some(6),
+    },
+).await?;
+
+let otp_id = init_result.result.otp_id;
+
+// Step 2: User receives code, then verify
+let verify_result = client.otp(
+    org_id.clone(),
+    client.current_timestamp(),
+    OtpIntent {
+        otp_id: otp_id.clone(),
+        otp_code: user_provided_code,
+    },
+).await?;
+
+// Step 3: Create authenticated session
+let auth_result = client.otp_auth(
+    org_id.clone(),
+    client.current_timestamp(),
+    OtpAuthIntent {
+        otp_id: otp_id.clone(),
+        target_public_key: target_public_key.clone(),
+        api_key_name: None,
+        expiration_seconds: Some("3600".to_string()),
+        session_length_seconds: None,
+        invalidate_existing: None,
+    },
+).await?;
+```
+
+## Activity Auto-Polling
+
+<Info>
+The Rust SDK **automatically polls** for activity completion with configurable exponential backoff. You don't need to implement polling yourself.
+</Info>
+
+Activities return an `ActivityResult<T>` that includes metadata:
+
+```rust
+pub struct ActivityResult<T> {
+    pub result: T,
+    pub activity_id: String,
+    pub status: ActivityStatus,
+    pub app_proofs: Vec<AppProof>,
+}
+```
+
+The client handles all polling internally:
+- Starts with a 500ms delay
+- Uses exponential backoff (2x multiplier)
+- Retries up to 5 times by default
+- Returns error on timeout or failure
+
+## HPKE Encryption (Wallet Export/Import)
+
+The `turnkey_enclave_encrypt` crate provides HPKE encryption for secure wallet operations:
+
+### Export Wallet
+
+```rust
+use turnkey_enclave_encrypt::{ExportClient, QuorumPublicKey};
+
+// 1. Create export client with production quorum key
+let mut export_client = ExportClient::new(&QuorumPublicKey::production_signer());
+
+// 2. Request export (target_public_key goes to Turnkey)
+let export_result = client.export_wallet(
+    org_id.clone(),
+    client.current_timestamp(),
+    ExportWalletIntent {
+        wallet_id: wallet_id.clone(),
+        target_public_key: export_client.target_public_key()?,
+        language: None,
+    },
+).await?;
+
+// 3. Decrypt the bundle locally
+let mnemonic = export_client.decrypt_wallet_mnemonic_phrase(
+    export_result.result.export_bundle,
+    org_id.clone(),
+)?;
+
+println!("Mnemonic: {}", mnemonic);
+```
+
+### Import Wallet
+
+```rust
+use turnkey_enclave_encrypt::{ImportClient, QuorumPublicKey};
+
+let mut import_client = ImportClient::new(&QuorumPublicKey::production_signer());
+
+// Encrypt mnemonic for import
+let encrypted_bundle = import_client.encrypt_wallet_mnemonic(
+    mnemonic,
+    org_id.clone(),
+    target_enclave_public_key,
+)?;
+
+// Send to Turnkey
+let import_result = client.import_wallet(
+    org_id.clone(),
+    client.current_timestamp(),
+    ImportWalletIntent {
+        wallet_name: "Imported Wallet".to_string(),
+        encrypted_bundle,
+        accounts: vec![...],
+        user_id: None,
+    },
+).await?;
+```
+
+## Nitro Attestation Verification
+
+The `turnkey_proofs` crate verifies AWS Nitro attestation documents:
+
+```rust
+use turnkey_proofs::{verify, verify_app_proof_signature, get_boot_proof_for_app_proof};
+
+// Enable app proofs on the client
+let client = TurnkeyClient::builder()
+    .api_key(api_key)
+    .build()?
+    .with_app_proofs();
+
+// Create an activity and get proofs
+let result = client.create_wallet(...).await?;
+
+// Verify each app proof
+for app_proof in result.app_proofs {
+    // Verify the app proof signature
+    verify_app_proof_signature(&app_proof)?;
+    
+    // Fetch and verify the full proof chain
+    let boot_proof_response = get_boot_proof_for_app_proof(
+        &client, 
+        org_id.clone(), 
+        &app_proof
+    ).await?;
+    
+    let boot_proof = boot_proof_response.boot_proof.unwrap();
+    verify(&app_proof, &boot_proof)?;
+    
+    println!("Proof verified successfully");
+}
+```
+
+### Parse Attestation Documents
+
+```rust
+use turnkey_proofs::parse_and_verify_aws_nitro_attestation;
+
+let attestation_doc = parse_and_verify_aws_nitro_attestation(
+    &encoded_attestation,
+    Some(validation_time),
+)?;
+
+println!("PCR0: {:?}", attestation_doc.pcrs.get(&0));
+println!("Public Key: {:?}", attestation_doc.public_key);
+```
+
+## Gas Station
+
+The Rust SDK supports Turnkey's gas station for sponsored transactions:
+
+```rust
+use turnkey_client::generated::*;
+
+// Create a gas station configuration
+let result = client.create_gas_station(
+    org_id.clone(),
+    client.current_timestamp(),
+    CreateGasStationIntent {
+        name: "My Gas Station".to_string(),
+        funding_wallet_id: wallet_id.clone(),
+        chain_ids: vec!["1".to_string(), "137".to_string()],
+    },
+).await?;
+```
+
+## TVC CLI (Experimental)
+
+The Rust SDK repository includes an experimental Turnkey Verified Cloud (TVC) CLI tool for verifiable deployments. See the [`tvc/`](https://github.com/tkhq/rust-sdk/tree/main/tvc) directory for more information.
+
+## Code Quality
+
+The Rust SDK maintains high code quality standards:
+
+```rust
+#![forbid(unsafe_code)]
+#![deny(clippy::all, clippy::unwrap_used)]
+#![warn(missing_docs, clippy::pedantic)]
+```
+
+- **No unsafe code** — memory safety guaranteed
+- **Comprehensive linting** — clippy with pedantic warnings
+- **Strong typing** — all API types generated from protobuf
+- **Test coverage** — unit tests and integration tests with wiremock
+
+## Examples
+
+The SDK includes working examples in the [`examples/`](https://github.com/tkhq/rust-sdk/tree/main/examples) directory:
+
+| Example | Description |
+|---------|-------------|
+| [`whoami`](https://github.com/tkhq/rust-sdk/tree/main/examples/whoami) | Basic API call to verify credentials |
+| [`wallet`](https://github.com/tkhq/rust-sdk/tree/main/examples/wallet) | Wallet creation, signing, and export |
+| [`proofs`](https://github.com/tkhq/rust-sdk/tree/main/examples/proofs) | Attestation verification |
+| [`sub_organization`](https://github.com/tkhq/rust-sdk/tree/main/examples/sub_organization) | Sub-org creation |
+
+## Resources
+
+- [GitHub Repository](https://github.com/tkhq/rust-sdk)
+- [crates.io - turnkey_client](https://crates.io/crates/turnkey_client)
+- [crates.io - turnkey_api_key_stamper](https://crates.io/crates/turnkey_api_key_stamper)
+- [docs.rs Documentation](https://docs.rs/turnkey_client)
+- [API Reference](/api-reference/overview)
